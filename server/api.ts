@@ -96,6 +96,63 @@ function scCodeVariants(q: string): string[] {
 }
 
 // ---------------------------------------------------------------------------
+// SC codes and primary part numbers.
+// A product's own part number is the leading number in its name
+// ("6.4248.0  air filter cartridge"); the part_numbers table holds cross references,
+// mostly stripped of punctuation ("642480", "Kaeser642480").
+// ---------------------------------------------------------------------------
+
+/** Products whose SC code is exactly q: sc46 = SC-46 = sc046, but not sc460 or ASC461155. */
+async function exactCodeMatches(q: string, columns: string): Promise<any[]> {
+  const m = q.match(/^([a-zA-Z]{1,6})[-\s]*(\d{1,6})$/)
+  if (!m) return []
+  const num = parseInt(m[2], 10)
+  const { data } = await db.from('products').select(columns)
+    .filter('code', 'imatch', `^\\s*${m[1]}[-\\s]*0*${num}\\s*$`)
+    .order('code').limit(10)
+  return (data ?? []) as any[]
+}
+
+/** Regex matching q in a product name, ignoring punctuation and spaces (6.4248 = 64248). */
+function partNamePattern(q: string): string | null {
+  const norm = normalize(q)
+  if (norm.length < 4 || !/\d/.test(norm)) return null
+  // anchored to the start of the name, so "Air Primary Tata 1613 Truck" is not part number 1613
+  return '^([^a-z0-9]*)' + norm.split('').join('[^a-z0-9]*')
+}
+
+/** The part number as written in the product name, e.g. "6.4248.0" for the query "64248". */
+function partNumberFromName(name: string, pattern: string): string | null {
+  const m = new RegExp(pattern, 'i').exec(name || '')
+  if (!m) return null
+  const start = m.index + m[1].length
+  let end = m.index + m[0].length
+  while (end < name.length && !/[\s,;()]/.test(name[end])) end++
+  // numbers written in groups, e.g. Atlas Copco "1613 6105 00"
+  if (/^\d+$/.test(name.slice(start, end))) {
+    const groups = /^(?:\s+\d{2,}(?=[\s,;()]|$))+/.exec(name.slice(end))
+    if (groups) end += groups[0].length
+  }
+  const token = name.slice(start, end).replace(/\s+/g, ' ')
+  if (/^\d+(\.\d+)?\s*[x*]/i.test(token)) return null // dimensions, e.g. 250x150x130
+  return token
+}
+
+/** Products whose own part number matches q, closest first. */
+async function namePartMatches(q: string, columns: string, limit: number) {
+  const pattern = partNamePattern(q)
+  if (!pattern) return []
+  const { data } = await db.from('products').select(columns)
+    .filter('name', 'imatch', pattern).order('code').limit(limit)
+  const norm = normalize(q)
+  return ((data ?? []) as any[])
+    .map((p) => ({ product: p, part: partNumberFromName(p.name, pattern) }))
+    .filter((x): x is { product: any; part: string } => x.part !== null)
+    .sort((a, b) => Number(!normalize(a.part).startsWith(norm)) - Number(!normalize(b.part).startsWith(norm))
+      || normalize(a.part).length - normalize(b.part).length)
+}
+
+// ---------------------------------------------------------------------------
 // Manufacturer in-memory cache — avoids a DB round-trip on every search request.
 // Manufacturers rarely change; 5-minute TTL is fine.
 // ---------------------------------------------------------------------------
@@ -210,6 +267,12 @@ export function createApi(): Express {
       return res.json({ suggestions: [], products: finalProducts.slice(0, 8) })
     }
 
+    // An SC code typed in full → that product, not cross references that happen to contain it
+    const codeHits = await exactCodeMatches(q, 'id,name,code')
+    if (codeHits.length > 0) return res.json({ suggestions: [], products: codeHits })
+
+    const namePartsPromise = namePartMatches(q, 'id,name,code', 30)
+
     const nz = norm.replace(/0/g, '')
     const useNz = nz.length >= 3
 
@@ -275,6 +338,19 @@ export function createApi(): Express {
       }
     }
 
+    // The product's own part number goes first; its cross-reference rows are redundant.
+    const nameParts = (await namePartsPromise).slice(0, 8)
+    if (nameParts.length > 0) {
+      const covered = new Set(nameParts.map((x) => x.product.id))
+      rows = [
+        ...nameParts.map((x) => ({
+          number: x.part, type: 'Part Number', maker: '',
+          product_id: x.product.id, product_name: x.product.name,
+        })),
+        ...rows.filter((r: any) => !covered.has(r.product_id) && !r.approx),
+      ].slice(0, 8)
+    }
+
     // Merge manufacturer-linked products into suggestions
     const finalProducts = [...(prodSuggest ?? [])]
     const seenProdIds = new Set(finalProducts.map((p: any) => p.id))
@@ -327,15 +403,29 @@ export function createApi(): Express {
       return res.json({ query: q, count: list.length, products: await toCards(list) })
     }
 
-    // OEM / cross-reference part number → show only the product(s) that own it.
+    // Full SC code → that product only.
+    const codeHits = await exactCodeMatches(q, CARD_COLS)
+    if (codeHits.length > 0) {
+      void Promise.resolve(db.from('search_logs').insert({ query: q, result_count: codeHits.length, mode: 'part' })).catch(() => {})
+      return res.json({ query: q, count: codeHits.length, products: codeHits.map(toCard) })
+    }
+
+    // Part number (the product's own, or a cross reference) → show only the product(s) that own it.
     const exactNorm = normalize(q)
     if (exactNorm.length >= 4) {
+      const nameParts = await namePartMatches(q, CARD_COLS, 100)
       const { data: exact } = await db.from('part_numbers').select('product_id,number').ilike('normalized', `%${exactNorm}%`).limit(200)
       const ids = [...new Set((exact ?? []).map((r: any) => r.product_id))]
-      if (ids.length > 0) {
-        const { data: prods } = await db.from('products').select(CARD_COLS).in('id', ids).order('code')
+      if (ids.length > 0 || nameParts.length > 0) {
+        const { data: prods } = ids.length > 0
+          ? await db.from('products').select(CARD_COLS).in('id', ids).order('code')
+          : { data: [] }
         const numOf = new Map((exact ?? []).map((r: any) => [r.product_id, r.number]))
-        const cards = ((prods ?? []) as any[]).map((r) => ({ ...toCard(r), matched_part: numOf.get(r.id) }))
+        const own = new Set(nameParts.map((x) => x.product.id))
+        const cards = [
+          ...nameParts.map((x) => ({ ...toCard(x.product), matched_part: x.part })),
+          ...((prods ?? []) as any[]).filter((r) => !own.has(r.id)).map((r) => ({ ...toCard(r), matched_part: numOf.get(r.id) })),
+        ]
         void Promise.resolve(db.from('search_logs').insert({ query: q, result_count: cards.length, mode: 'part' })).catch(() => {})
         return res.json({ query: q, count: cards.length, products: cards })
       }
@@ -465,7 +555,7 @@ export function createApi(): Express {
     }
 
     let query = db.from('products')
-      .select('id,code,name,image,availability,filter_type,outer_diameter,inner_diameter,largest_od,body_height,length_mm,thread,micron,top_cap,bottom_cap,rate,part_numbers(id,number,type,maker),category:categories!inner(slug)')
+      .select('id,code,name,image,availability,filter_type,outer_diameter,inner_diameter,largest_od,body_height,length_mm,thread,micron,top_cap,bottom_cap,rate,categories' + (category ? '!inner' : '') + '(name,slug)')
     if (category) { query = (query as any).eq('categories.slug', category) }
     if (od  != null) { query = (query.gte('outer_diameter', od  - od_lo)  as any).lte('outer_diameter', od  + od_hi)  }
     if (lod != null) { query = (query.gte('largest_od',     lod - lod_lo) as any).lte('largest_od',     lod + lod_hi) }
@@ -475,11 +565,13 @@ export function createApi(): Express {
     if (micron  != null) { query = (query as any).lte('micron', micron) }
     if (thread)   { query = (query as any).ilike('thread',     `%${thread}%`)  }
     if (top_cap)  { query = (query as any).ilike('top_cap',    `%${top_cap}%`) }
-    if (bot_cap)  { query = (query as any).ilike('bottom_cap', `%${bot_cap}%`) }
+    // the sheet stores "Closed" as CLOSE / close / COLSE
+    if (bot_cap === 'Closed') { query = (query as any).or('bottom_cap.ilike.close,bottom_cap.ilike.closed,bottom_cap.ilike.colse') }
+    else if (bot_cap) { query = (query as any).ilike('bottom_cap', `%${bot_cap}%`) }
 
     const { data, error } = await (query as any).order('code').limit(60)
     if (error) return res.status(500).json({ error: error.message })
-    res.json({ count: (data ?? []).length, products: data ?? [] })
+    res.json({ count: (data ?? []).length, products: ((data ?? []) as any[]).map(toCard) })
   })
 
   // ── products list (admin) ───────────────────────────────────────────────────

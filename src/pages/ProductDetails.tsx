@@ -93,7 +93,7 @@ export function ProductDetails() {
 
           <div className="mt-5 overflow-hidden rounded-xl border border-line">
             <SpecRow label="Category" value={p.category} />
-            <SpecRow label="OEM Part Number" value={oemNo && <span className="font-mono">{oemNo}</span>} />
+            <SpecRow label="Part Number" value={oemNo && <span className="font-mono">{oemNo}</span>} />
             <SpecRow label="SC Code" value={<span className="font-mono font-semibold">{p.code}</span>} />
             <SpecRow label="Description" value={description} />
             <SpecRow label="Rate" value={p.rate != null ? `₹${Number(p.rate).toLocaleString('en-IN')}` : 'Price on request'} />

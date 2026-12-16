@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getJSON, useMeta, type Product } from '../lib/api'
 import { Container, Spinner } from '../components/ui'
 import { ProductCard } from '../components/ProductCard'
@@ -216,62 +215,6 @@ function buildParams(dims: AllDims, category: string) {
   return p
 }
 
-// ── Landing: category cards ────────────────────────────────────────────────────
-
-function SizeLanding() {
-  const meta = useMeta()
-  return (
-    <Container className="py-8">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">Search by Dimensions</h1>
-        <p className="mt-1.5 text-sm text-ink-soft">Select a product category to search by OD, ID, Length, Thread, and more.</p>
-      </div>
-
-      {!meta ? <Spinner /> : (
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-          {/* All products option */}
-          <Link
-            to="/size-search?category=all"
-            className="group overflow-hidden rounded-xl border border-line bg-white shadow-card transition-all hover:border-primary/40 hover:shadow-pop"
-          >
-            <div className="flex h-36 items-center justify-center bg-surface p-4">
-              <svg viewBox="0 0 80 80" className="h-20 w-20 text-ink-soft/40" fill="none">
-                <circle cx="40" cy="40" r="32" stroke="currentColor" strokeWidth="2"/>
-                <circle cx="40" cy="40" r="16" stroke="currentColor" strokeWidth="1.5" strokeDasharray="4 3"/>
-              </svg>
-            </div>
-            <div className="px-4 py-3">
-              <p className="text-sm font-semibold text-ink transition-colors group-hover:text-primary">All Products</p>
-              <p className="mt-0.5 text-xs text-ink-soft">Search across all categories</p>
-            </div>
-          </Link>
-
-          {meta.categories.filter(c => c.product_count > 0).map(c => (
-            <Link
-              key={c.id}
-              to={`/size-search?category=${c.slug}`}
-              className="group overflow-hidden rounded-xl border border-line bg-white shadow-card transition-all hover:border-primary/40 hover:shadow-pop"
-            >
-              <div className="flex h-36 items-center justify-center bg-surface p-4">
-                <img
-                  src={c.image} alt={c.name}
-                  className="h-24 w-full object-contain"
-                  loading="lazy"
-                  onError={e => { (e.target as HTMLImageElement).style.display = 'none' }}
-                />
-              </div>
-              <div className="px-4 py-3">
-                <p className="text-sm font-semibold text-ink transition-colors group-hover:text-primary">{c.name}</p>
-                <p className="mt-0.5 text-xs text-ink-soft">{c.product_count} product{c.product_count === 1 ? '' : 's'}</p>
-              </div>
-            </Link>
-          ))}
-        </div>
-      )}
-    </Container>
-  )
-}
-
 // ── Search form ────────────────────────────────────────────────────────────────
 
 function SizeSearchForm({ category }: { category: string }) {
@@ -307,7 +250,7 @@ function SizeSearchForm({ category }: { category: string }) {
 
   const doSearch = () => {
     const p = buildParams({ od, lod, idm, len, bh, micron, thread, top_cap, bot_cap }, catSlug)
-    if (!['od','idm','len','micron','thread'].some(k => p.has(k))) return
+    if (!['od','lod','idm','len','bh','micron','thread','top_cap','bot_cap'].some(k => p.has(k))) return
     setLoading(true); setSearched(true)
     navigate(`/size-search?${p.toString()}`, { replace: true })
     getJSON<{ count: number; products: Product[] }>(`/api/dim-search?${p.toString()}`)
@@ -331,15 +274,26 @@ function SizeSearchForm({ category }: { category: string }) {
     <Container className="py-8">
       {/* Back + title */}
       <div className="mb-6">
-        <Link to="/size-search" className="mb-4 inline-flex items-center gap-1.5 text-sm text-ink-soft hover:text-primary">
-          <ArrowLeft className="h-3.5 w-3.5" /> All categories
-        </Link>
-        <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">
-          Search in <span className="text-primary">{catName}</span>
-        </h1>
+        <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">Search by Size</h1>
         <p className="mt-1.5 text-sm text-ink-soft">
-          Enter a dimension value and set how much tolerance to allow above and below.
+          Enter any one or more sizes and press Search. Set how much tolerance to allow above and below.
         </p>
+        <label className="mt-4 block max-w-sm">
+          <span className="mb-1.5 block text-sm font-semibold text-ink">Category</span>
+          <select
+            className={inp + ' py-2.5'}
+            value={category}
+            onChange={e => {
+              setResult(null); setSearched(false)
+              navigate(`/size-search?category=${encodeURIComponent(e.target.value)}`, { replace: true })
+            }}
+          >
+            <option value="all">All Products</option>
+            {(meta?.categories ?? []).filter(c => c.product_count > 0 || c.slug === category).map(c => (
+              <option key={c.id} value={c.slug}>{c.name}</option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <div className="space-y-3">
@@ -398,6 +352,5 @@ function SizeSearchForm({ category }: { category: string }) {
 export function DimensionSearch() {
   const [params] = useSearchParams()
   const category = params.get('category')
-  if (!category) return <SizeLanding />
-  return <SizeSearchForm category={category} />
+  return <SizeSearchForm category={category || 'all'} />
 }

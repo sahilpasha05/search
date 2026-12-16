@@ -26,7 +26,7 @@ export function AvailabilityBadge({ value }: { value: string }) {
 
 export function PartTypeBadge({ type }: { type: string }) {
   const style =
-    type === 'OEM'
+    type === 'OEM' || type === 'Part Number'
       ? 'bg-primary-light text-primary'
       : type === 'Alternative'
         ? 'bg-amber-50 text-amber-700'
