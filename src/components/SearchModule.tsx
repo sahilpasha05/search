@@ -131,7 +131,7 @@ function PartSearch() {
               {products.map((p) => (
                 <Link
                   key={p.id}
-                  to={`/products/${p.id}`}
+                  to={`/products/${p.id}?view=search`}
                   onClick={() => setOpen(false)}
                   className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition-colors hover:bg-primary-light/60"
                 >

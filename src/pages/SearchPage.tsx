@@ -103,7 +103,7 @@ export function SearchPage() {
               {!loading && result && result.products.length === 0 && <EmptyState query={q || undefined} />}
               {!loading && result && result.products.length > 0 && (
                 <div className="grid grid-cols-2 gap-3 sm:gap-5 xl:grid-cols-3 animate-fade-in">
-                  {result.products.map((p) => <ProductCard key={p.id} product={p} />)}
+                  {result.products.map((p) => <ProductCard key={p.id} product={p} fromSearch={mode !== 'size'} />)}
                 </div>
               )}
             </div>

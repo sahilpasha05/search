@@ -137,7 +137,7 @@ export function Home() {
                       </p>
                     )}
                     <div className="grid grid-cols-2 gap-3 sm:gap-5 xl:grid-cols-3">
-                      {result.products.map((p) => <ProductCard key={p.id} product={p} />)}
+                      {result.products.map((p) => <ProductCard key={p.id} product={p} fromSearch={mode !== 'size'} />)}
                     </div>
                   </div>
                 )}

@@ -38,7 +38,10 @@ export function ProductDetails() {
   if (!p) return <Spinner />
 
   const images = p.images?.length ? p.images : [p.image]
-  const oemNo = new URLSearchParams(location.search).get('oem')
+  const query = new URLSearchParams(location.search)
+  const oemNo = query.get('oem')
+  // Opened from a part search: show only the searched part, no specs, models or related products
+  const fromSearch = query.get('view') === 'search'
   const description = p.description?.trim() || [p.material, p.outer_diameter && `OD ${p.outer_diameter} mm`, p.inner_diameter && `ID ${p.inner_diameter} mm`, p.length_mm && `L ${p.length_mm} mm`, p.micron != null && `${p.micron} µ`].filter(Boolean).join(' · ')
 
   return (
@@ -92,18 +95,29 @@ export function ProductDetails() {
           </div>
 
           <div className="mt-5 overflow-hidden rounded-xl border border-line">
-            <SpecRow label="Category" value={p.category} />
-            <SpecRow label="Part Number" value={oemNo && <span className="font-mono">{oemNo}</span>} />
-            <SpecRow label="SC Code" value={<span className="font-mono font-semibold">{p.code}</span>} />
-            <SpecRow label="Description" value={description} />
-            <SpecRow label="Rate" value={p.rate != null ? `₹${Number(p.rate).toLocaleString('en-IN')}` : 'Price on request'} />
-            <SpecRow label="Stock" value={<AvailabilityBadge value={p.availability} />} />
+            {fromSearch ? (
+              <>
+                <SpecRow label="Name" value={p.name} />
+                <SpecRow label="OEM Part Number" value={oemNo && <span className="font-mono">{oemNo}</span>} />
+                <SpecRow label="SC Part No." value={<span className="font-mono font-semibold">{p.code}</span>} />
+                <SpecRow label="Description" value={p.description?.trim() || p.category} />
+              </>
+            ) : (
+              <>
+                <SpecRow label="Category" value={p.category} />
+                <SpecRow label="Part Number" value={oemNo && <span className="font-mono">{oemNo}</span>} />
+                <SpecRow label="SC Code" value={<span className="font-mono font-semibold">{p.code}</span>} />
+                <SpecRow label="Description" value={description} />
+                <SpecRow label="Rate" value={p.rate != null ? `₹${Number(p.rate).toLocaleString('en-IN')}` : 'Price on request'} />
+                <SpecRow label="Stock" value={<AvailabilityBadge value={p.availability} />} />
+              </>
+            )}
           </div>
         </div>
       </div>
 
       {/* Specifications + Cross-refs */}
-      <section className="mt-12 grid grid-cols-1 gap-10">
+      {!fromSearch && <section className="mt-12 grid grid-cols-1 gap-10">
         <div>
           <h2 className="text-base font-bold text-ink">Specifications</h2>
           <div className="mt-3 overflow-hidden rounded-xl border border-line">
@@ -133,10 +147,10 @@ export function ProductDetails() {
           )}
         </div>
 
-      </section>
+      </section>}
 
       {/* Related */}
-      {(p.related?.length ?? 0) > 0 && (
+      {!fromSearch && (p.related?.length ?? 0) > 0 && (
         <section className="mt-12 border-t border-line pt-10">
           <h2 className="text-base font-bold text-ink">Related Products in {p.category}</h2>
           <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

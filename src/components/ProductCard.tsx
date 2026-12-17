@@ -13,9 +13,13 @@ function specLine(p: Product): string {
   return s.join(' · ')
 }
 
-export function ProductCard({ product: p }: { product: Product }) {
+export function ProductCard({ product: p, fromSearch = false }: { product: Product; fromSearch?: boolean }) {
   const description = p.description?.trim() || specLine(p)
-  const href = `/products/${p.id}${p.matched_part ? `?oem=${encodeURIComponent(p.matched_part)}` : ''}`
+  const params = new URLSearchParams()
+  if (fromSearch) params.set('view', 'search')
+  if (p.matched_part) params.set('oem', p.matched_part)
+  const qs = params.toString()
+  const href = `/products/${p.id}${qs ? `?${qs}` : ''}`
 
   return (
     <div className="group flex flex-col overflow-hidden rounded-xl border border-line bg-white transition-all duration-150 hover:border-primary/40 hover:shadow-card">

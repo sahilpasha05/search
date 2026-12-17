@@ -347,7 +347,8 @@ export function createApi(): Express {
           number: x.part, type: 'Part Number', maker: '',
           product_id: x.product.id, product_name: x.product.name,
         })),
-        ...rows.filter((r: any) => !covered.has(r.product_id) && !r.approx),
+        // other products only if the query is exactly one of their cross references
+        ...rows.filter((r: any) => !covered.has(r.product_id) && !r.approx && normalize(r.number) === norm),
       ].slice(0, 8)
     }
 
@@ -414,7 +415,7 @@ export function createApi(): Express {
     const exactNorm = normalize(q)
     if (exactNorm.length >= 4) {
       const nameParts = await namePartMatches(q, CARD_COLS, 100)
-      const { data: exact } = await db.from('part_numbers').select('product_id,number').ilike('normalized', `%${exactNorm}%`).limit(200)
+      const { data: exact } = await db.from('part_numbers').select('product_id,number,normalized').ilike('normalized', `%${exactNorm}%`).limit(200)
       const ids = [...new Set((exact ?? []).map((r: any) => r.product_id))]
       if (ids.length > 0 || nameParts.length > 0) {
         const { data: prods } = ids.length > 0
@@ -422,9 +423,11 @@ export function createApi(): Express {
           : { data: [] }
         const numOf = new Map((exact ?? []).map((r: any) => [r.product_id, r.number]))
         const own = new Set(nameParts.map((x) => x.product.id))
+        // when the query is a product's own part number, partial cross-reference hits are noise
+        const exactIds = new Set((exact ?? []).filter((r: any) => r.normalized === exactNorm).map((r: any) => r.product_id))
         const cards = [
           ...nameParts.map((x) => ({ ...toCard(x.product), matched_part: x.part })),
-          ...((prods ?? []) as any[]).filter((r) => !own.has(r.id)).map((r) => ({ ...toCard(r), matched_part: numOf.get(r.id) })),
+          ...((prods ?? []) as any[]).filter((r) => !own.has(r.id) && (own.size === 0 || exactIds.has(r.id))).map((r) => ({ ...toCard(r), matched_part: numOf.get(r.id) })),
         ]
         void Promise.resolve(db.from('search_logs').insert({ query: q, result_count: cards.length, mode: 'part' })).catch(() => {})
         return res.json({ query: q, count: cards.length, products: cards })
