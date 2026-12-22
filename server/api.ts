@@ -153,6 +153,42 @@ async function namePartMatches(q: string, columns: string, limit: number) {
 }
 
 // ---------------------------------------------------------------------------
+// SC code numbering (SC1, SC2 … SC1476): list order and the next free code
+// ---------------------------------------------------------------------------
+
+const codeNum = (code: string): number => {
+  const m = /(\d+)\s*$/.exec(code ?? '')
+  return m ? parseInt(m[1], 10) : Number.MAX_SAFE_INTEGER
+}
+
+/** Every product's id + code, in SC number order (SC2 before SC10). */
+async function allCodesSorted(): Promise<{ id: number; code: string }[]> {
+  const rows: { id: number; code: string }[] = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await db.from('products').select('id,code').order('id').range(from, from + 999)
+    if (error) throw error
+    rows.push(...((data ?? []) as any[]))
+    if ((data ?? []).length < 1000) break
+  }
+  return rows.sort((x, y) => codeNum(x.code) - codeNum(y.code) || String(x.code).localeCompare(String(y.code)))
+}
+
+/** Next code after the highest one, plus the numbers below it nobody uses. */
+async function nextCode() {
+  const used = new Set((await allCodesSorted()).map((r) => codeNum(r.code)).filter((n) => n !== Number.MAX_SAFE_INTEGER))
+  const max = Math.max(0, ...used)
+  const gaps: string[] = []
+  for (let n = 1; n < max; n++) {
+    if (used.has(n)) continue
+    let end = n
+    while (end + 1 < max && !used.has(end + 1)) end++
+    gaps.push(end > n ? `${n}–${end}` : `${n}`)
+    n = end
+  }
+  return { next: `SC${max + 1}`, gaps }
+}
+
+// ---------------------------------------------------------------------------
 // Manufacturer in-memory cache — avoids a DB round-trip on every search request.
 // Manufacturers rarely change; 5-minute TTL is fine.
 // ---------------------------------------------------------------------------
@@ -577,6 +613,10 @@ export function createApi(): Express {
     res.json({ count: (data ?? []).length, products: ((data ?? []) as any[]).map(toCard) })
   })
 
+  app.get('/api/next-code', async (_req, res) => {
+    try { res.json(await nextCode()) } catch (e: any) { res.status(500).json({ error: e.message }) }
+  })
+
   // ── products list (admin) ───────────────────────────────────────────────────
   app.get('/api/products', async (req, res) => {
     const q = String(req.query.q ?? '').trim()
@@ -588,6 +628,7 @@ export function createApi(): Express {
 
     let data: any[] | null = null
     let error: any = null
+    let total: number | null = null
 
     if (q) {
       // full-text RPC search when query present
@@ -602,25 +643,44 @@ export function createApi(): Express {
       data = result.data
       error = result.error
     } else {
-      // direct query when browsing without a search term
-      let query = db.from('products')
-        .select('id,code,name,image,availability,filter_type,outer_diameter,inner_diameter,length_mm,thread,micron,part_numbers(id,number,type,maker)')
-        .order('name')
-        .limit(200)
-      if (category) {
-        const { data: cat } = await db.from('categories').select('id').eq('slug', category).maybeSingle()
-        query = cat ? query.eq('category_id', cat.id) as any : query.eq('category_id', -1) as any
+      // browsing without a search term → every product in SC number order, one page at a time
+      try {
+        let sorted = await allCodesSorted()
+        if (category || manufacturer || filterType || availability || micron != null) {
+          let fq = db.from('products').select('id')
+          if (category) {
+            const { data: cat } = await db.from('categories').select('id').eq('slug', category).maybeSingle()
+            fq = cat ? fq.eq('category_id', cat.id) as any : fq.eq('category_id', -1) as any
+          }
+          if (manufacturer) {
+            const { data: mfr } = await db.from('manufacturers').select('id').ilike('name', manufacturer).maybeSingle()
+            if (mfr) fq = fq.eq('manufacturer_id', mfr.id) as any
+          }
+          if (filterType) fq = fq.eq('filter_type', filterType) as any
+          if (availability) fq = fq.eq('availability', availability) as any
+          if (micron != null) fq = fq.lte('micron', micron) as any
+          const { data: ok } = await fq.limit(5000)
+          const okIds = new Set((ok ?? []).map((r: any) => r.id))
+          sorted = sorted.filter((r) => okIds.has(r.id))
+        }
+        total = sorted.length
+        const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 5000)
+        const offset = Math.max(Number(req.query.offset) || 0, 0)
+        const pageIds = sorted.slice(offset, offset + limit).map((r) => r.id)
+        const byId = new Map<number, any>()
+        for (let i = 0; i < pageIds.length; i += 150) {
+          const { data: chunk, error: e } = await db.from('products')
+            .select('id,code,name,image,availability,filter_type,outer_diameter,inner_diameter,length_mm,thread,micron,manufacturer:manufacturers(name),category:categories(name),part_numbers(id,number,type,maker)')
+            .in('id', pageIds.slice(i, i + 150))
+          if (e) throw e
+          for (const r of (chunk ?? []) as any[]) byId.set(r.id, r)
+        }
+        data = pageIds.map((id) => byId.get(id)).filter(Boolean).map((r: any) => ({
+          ...r, manufacturer: r.manufacturer?.name ?? null, category: r.category?.name ?? null, part_count: r.part_numbers?.length ?? 0,
+        }))
+      } catch (e: any) {
+        error = e
       }
-      if (manufacturer) {
-        const { data: mfr } = await db.from('manufacturers').select('id').ilike('name', manufacturer).maybeSingle()
-        if (mfr) query = query.eq('manufacturer_id', mfr.id) as any
-      }
-      if (filterType) query = query.eq('filter_type', filterType) as any
-      if (availability) query = query.eq('availability', availability) as any
-      if (micron != null) query = query.lte('micron', micron) as any
-      const result = await query
-      data = result.data
-      error = result.error
     }
 
     if (error) return res.status(500).json({ error: error.message })
@@ -633,7 +693,7 @@ export function createApi(): Express {
       for (const r of rates ?? []) rateMap.set(r.id, r.rate)
     }
     const products = ((data ?? []) as any[]).map((p: any) => ({ ...p, rate: rateMap.get(p.id) ?? null }))
-    res.json({ products })
+    res.json({ products, total: total ?? products.length })
   })
 
   // ── single product ──────────────────────────────────────────────────────────
@@ -677,7 +737,8 @@ export function createApi(): Express {
   // ── product CRUD (admin) ────────────────────────────────────────────────────
   app.post('/api/products', async (req, res) => {
     const b = req.body
-    if (!b.name || !b.code) return res.status(400).json({ error: 'Name and code are required' })
+    if (!b.name) return res.status(400).json({ error: 'Name is required' })
+    if (!String(b.code ?? '').trim()) b.code = (await nextCode()).next // left blank → next free SC code
     const mfrCache = new Map<string, number | null>()
     const catCache = new Map<string, number | null>()
     try {

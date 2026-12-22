@@ -162,14 +162,19 @@ function ProductsAdmin() {
   const [products, setProducts] = useState<Product[]>([])
   const [loading, setLoading] = useState(true)
   const [editing, setEditing] = useState<Product | 'new' | null>(null)
+  const [page, setPage] = useState(0)
+  const [total, setTotal] = useState(0)
+  const PAGE = 100
 
   const load = useCallback(() => {
     setLoading(true)
-    getJSON<{ products: Product[] }>(`/api/products?q=${encodeURIComponent(dq)}`)
-      .then((r) => setProducts(r.products))
+    const paging = dq ? '' : `&limit=${PAGE}&offset=${page * PAGE}`
+    getJSON<{ products: Product[]; total?: number }>(`/api/products?q=${encodeURIComponent(dq)}${paging}`)
+      .then((r) => { setProducts(r.products); setTotal(r.total ?? r.products.length) })
       .finally(() => setLoading(false))
-  }, [dq])
+  }, [dq, page])
 
+  useEffect(() => { setPage(0) }, [dq])
   useEffect(load, [load])
 
   const del = async (p: Product) => {
@@ -250,6 +255,16 @@ function ProductsAdmin() {
         </div>
       )}
 
+      {!loading && !dq && total > PAGE && (
+        <div className="mt-4 flex items-center justify-between text-sm text-ink-soft">
+          <span>Showing {page * PAGE + 1}–{Math.min((page + 1) * PAGE, total)} of {total} products, in code order</span>
+          <div className="flex gap-2">
+            <button onClick={() => setPage((n) => n - 1)} disabled={page === 0} className={btnGhost + ' disabled:opacity-40'}>Previous</button>
+            <button onClick={() => setPage((n) => n + 1)} disabled={(page + 1) * PAGE >= total} className={btnGhost + ' disabled:opacity-40'}>Next</button>
+          </div>
+        </div>
+      )}
+
       {editing && (
         <ProductEditor
           product={editing === 'new' ? null : editing}
@@ -295,6 +310,15 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
   const [newModel, setNewModel] = useState({ model: '', manufacturer: '' })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [freeCodes, setFreeCodes] = useState<string[]>([])
+
+  // new product → fill in the next free SC code
+  useEffect(() => {
+    if (product) return
+    getJSON<{ next: string; gaps: string[] }>('/api/next-code')
+      .then((r) => { setF((v) => (v.code ? v : { ...v, code: r.next })); setFreeCodes(r.gaps) })
+      .catch(() => {})
+  }, [product])
 
   useEffect(() => {
     if (product?.id) {
@@ -414,7 +438,16 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div><label className={labelCls}>Product Name *</label><input className={inputCls} value={f.name} onChange={set('name')} /></div>
-          <div><label className={labelCls}>Product Code *</label><input className={inputCls} value={f.code} onChange={set('code')} /></div>
+          <div>
+            <label className={labelCls}>Product Code *</label>
+            <input className={inputCls} value={f.code} onChange={set('code')} />
+            {!product && (
+              <p className="mt-1 text-xs text-ink-soft">
+                Next code filled in automatically.
+                {freeCodes.length > 0 && <> Unused numbers: {freeCodes.join(', ')}.</>}
+              </p>
+            )}
+          </div>
           <div><label className={labelCls}>Model No.</label><input className={inputCls} value={(f as any).model_no} onChange={set('model_no')} placeholder="e.g. AF-110, SC-23" /></div>
           <div>
             <label className={labelCls}>Manufacturer</label>
@@ -558,7 +591,7 @@ function ProductEditor({ product, onClose }: { product: Product | null; onClose:
         {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
         <div className="mt-6 flex justify-end gap-3">
           <button onClick={() => onClose(false)} className={btnGhost}>Cancel</button>
-          <button onClick={save} disabled={saving || !f.name || !f.code} className={btnPrimary}>
+          <button onClick={save} disabled={saving || !f.name} className={btnPrimary}>
             {saving ? 'Saving…' : 'Save Product'}
           </button>
         </div>
