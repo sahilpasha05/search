@@ -188,6 +188,21 @@ async function nextCode() {
   return { next: `SC${max + 1}`, gaps }
 }
 
+/** Admin list rows (with manufacturer, category and part numbers) for the given ids, in that order. */
+async function adminRows(ids: number[]): Promise<any[]> {
+  const byId = new Map<number, any>()
+  for (let i = 0; i < ids.length; i += 150) {
+    const { data, error } = await db.from('products')
+      .select('id,code,name,image,availability,filter_type,outer_diameter,inner_diameter,length_mm,thread,micron,manufacturer:manufacturers(name),category:categories(name),part_numbers(id,number,type,maker)')
+      .in('id', ids.slice(i, i + 150))
+    if (error) throw error
+    for (const r of (data ?? []) as any[]) byId.set(r.id, r)
+  }
+  return ids.map((id) => byId.get(id)).filter(Boolean).map((r: any) => ({
+    ...r, manufacturer: r.manufacturer?.name ?? null, category: r.category?.name ?? null, part_count: r.part_numbers?.length ?? 0,
+  }))
+}
+
 // ---------------------------------------------------------------------------
 // Manufacturer in-memory cache — avoids a DB round-trip on every search request.
 // Manufacturers rarely change; 5-minute TTL is fine.
@@ -642,6 +657,10 @@ export function createApi(): Express {
       })
       data = result.data
       error = result.error
+      // the search function returns bare product rows: add manufacturer, category and part numbers
+      if (!error && data?.length) {
+        try { data = await adminRows(data.map((p: any) => p.id)) } catch (e: any) { error = e }
+      }
     } else {
       // browsing without a search term → every product in SC number order, one page at a time
       try {
@@ -667,17 +686,7 @@ export function createApi(): Express {
         const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 5000)
         const offset = Math.max(Number(req.query.offset) || 0, 0)
         const pageIds = sorted.slice(offset, offset + limit).map((r) => r.id)
-        const byId = new Map<number, any>()
-        for (let i = 0; i < pageIds.length; i += 150) {
-          const { data: chunk, error: e } = await db.from('products')
-            .select('id,code,name,image,availability,filter_type,outer_diameter,inner_diameter,length_mm,thread,micron,manufacturer:manufacturers(name),category:categories(name),part_numbers(id,number,type,maker)')
-            .in('id', pageIds.slice(i, i + 150))
-          if (e) throw e
-          for (const r of (chunk ?? []) as any[]) byId.set(r.id, r)
-        }
-        data = pageIds.map((id) => byId.get(id)).filter(Boolean).map((r: any) => ({
-          ...r, manufacturer: r.manufacturer?.name ?? null, category: r.category?.name ?? null, part_count: r.part_numbers?.length ?? 0,
-        }))
+        data = await adminRows(pageIds)
       } catch (e: any) {
         error = e
       }
